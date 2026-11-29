@@ -8,6 +8,18 @@ import { researchTopic } from "./vertex";
 const PILOT_ID = process.env.AUTONOMOUS_PILOT_SOURCE_ID || "";
 const MAX_PROMOTIONS = 40;
 const MAX_PREFLIGHTS = 100;
+const TRUSTED_SEED_TOPICS = [
+  "The Apollo 8 Mission",
+  "The Hubble Space Telescope Servicing Missions",
+  "The Cassini-Huygens Mission",
+  "The James Webb Space Telescope: From Proposal to First Images",
+  "The International Space Station Assembly",
+  "The Voyager 1 and Voyager 2 Missions",
+  "The Large Hadron Collider: Construction, First Collisions, and the Higgs Boson Discovery",
+  "The Human Genome Project",
+  "The Kyoto Protocol and the Paris Agreement",
+  "The Mars Pathfinder Mission"
+] as const;
 
 function requireScheduler(request: Request, response: Response): boolean {
   if (!request.header("x-cloudscheduler") && !request.header("x-cloud-scheduler") && process.env.FUNCTIONS_EMULATOR !== "true") {
@@ -25,17 +37,6 @@ function configuredPilotId(): string {
 
 function excluded(title: string): boolean {
   return /\bberlin\b/iu.test(title);
-}
-
-function isEligibleDossier(value: FirebaseFirestore.DocumentData): value is { title: string; sources: unknown[]; evidenceSegments: unknown[]; nonPublic: true; governanceSubmission: false; publication: false; automaticPublicRelease: false } {
-  return typeof value.title === "string"
-    && value.title.trim().length >= 3
-    && Array.isArray(value.sources) && value.sources.length >= 2
-    && Array.isArray(value.evidenceSegments) && value.evidenceSegments.length >= 2
-    && value.nonPublic === true
-    && value.governanceSubmission === false
-    && value.publication === false
-    && value.automaticPublicRelease === false;
 }
 
 /** Scheduler-only dispatcher. It can enqueue one existing pilot dossier per run;
@@ -61,27 +62,42 @@ export async function dispatchAutonomousPilotPublication(request: Request, respo
       response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "PREFLIGHT_CAP_REACHED" } });
       return;
     }
-    const cards = await pilot.collection("discoveryCards").orderBy("createdAt", "asc").limit(MAX_PREFLIGHTS).get();
-    for (const card of cards.docs) {
-      const preflight = pilot.collection("sourcePreflights").doc(card.id);
-      if ((await preflight.get()).exists) continue;
-      const title = String(card.data().title || "").trim();
+    const enqueueCandidate = async (cardId: string, rawTitle: string, origin: "trusted_seed" | "pilot_discovery") => {
+      const preflight = pilot.collection("sourcePreflights").doc(cardId);
+      if ((await preflight.get()).exists) return null;
+      const title = rawTitle.trim();
       const now = Timestamp.now();
       if (title.length < 3 || excluded(title)) {
-        await preflight.create({ cardId: card.id, title, state: "EXCLUDED", reason: "BERLIN_OR_INVALID_CANDIDATE", createdAt: now });
-        continue;
+        await preflight.create({ cardId, title, origin, state: "EXCLUDED", reason: "BERLIN_OR_INVALID_CANDIDATE", createdAt: now });
+        return { status: "EXCLUDED" as const, cardId };
       }
       const research = await researchTopic(title);
       const assessment = assessResearchSourcePreflight(research.sources);
       if (!assessment.admitted) {
-        await preflight.create({ cardId: card.id, title, state: "DEFERRED", reason: "INSUFFICIENT_INDEPENDENT_STRONG_SOURCES", assessment, execution: research.execution, createdAt: now });
-        response.status(200).json({ ok: true, data: { status: "DEFERRED", cardId: card.id } });
+        await preflight.create({ cardId, title, origin, state: "DEFERRED", reason: "INSUFFICIENT_INDEPENDENT_STRONG_SOURCES", assessment, execution: research.execution, createdAt: now });
+        return { status: "DEFERRED" as const, cardId };
+      }
+      const task = await claimAutonomousPilotTopic({ title, pilotId, dossierId: cardId });
+      await preflight.create({ cardId, title, origin, state: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", assessment, execution: research.execution, topicId: task?.topicId ?? null, jobId: task?.jobId ?? null, createdAt: now });
+      return { status: task ? "ENQUEUED" as const : "DUPLICATE_EXCLUDED" as const, cardId, topicId: task?.topicId ?? null };
+    };
+    // Prefer bounded subjects with known institutional record holders. This is
+    // server-owned intake policy, not a publication bypass; every result still
+    // crosses the same evidence, quality, source-authority, and Governance gates.
+    for (const [index, title] of TRUSTED_SEED_TOPICS.entries()) {
+      const result = await enqueueCandidate(`trusted-seed-${index + 1}`, title, "trusted_seed");
+      if (result) {
+        response.status(200).json({ ok: true, data: result });
         return;
       }
-      const task = await claimAutonomousPilotTopic({ title, pilotId, dossierId: card.id });
-      await preflight.create({ cardId: card.id, title, state: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", assessment, execution: research.execution, topicId: task?.topicId ?? null, jobId: task?.jobId ?? null, createdAt: now });
-      response.status(200).json({ ok: true, data: { status: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", cardId: card.id, topicId: task?.topicId ?? null } });
-      return;
+    }
+    const cards = await pilot.collection("discoveryCards").orderBy("createdAt", "asc").limit(MAX_PREFLIGHTS).get();
+    for (const card of cards.docs) {
+      const result = await enqueueCandidate(card.id, String(card.data().title || ""), "pilot_discovery");
+      if (result) {
+        response.status(200).json({ ok: true, data: result });
+        return;
+      }
     }
     response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "NO_REMAINING_SOURCE_PREFLIGHTS" } });
   } catch (error) {
