@@ -181,7 +181,7 @@ export async function intakeTopic(input: TopicRequestInput, ip: string) {
       currentStage: "queued",
       timelineId: null,
       activeJobId: jobId,
-      deterministicTaskIdentity: `${ACTIVE_CORPUS_ID}-${normalized.topicId}-g${generation}`,
+      deterministicTaskIdentity: `${ACTIVE_CORPUS_ID}-${normalized.topicId}-g1`,
       leaseOwner: null,
       leaseExpiresAt: null,
       attemptCount: 0,
@@ -316,10 +316,17 @@ export async function claimAutonomousPilotTopic(input: { title: string; pilotId:
   const now = Timestamp.now();
   const result = await db.runTransaction(async (transaction) => {
     const current = await transaction.get(ledgerRef);
-    if (current.exists) return null;
+    const existing = current.data();
+    const retryableInfrastructureFailure = existing?.origin === "autonomous_pilot"
+      && existing?.state === "FAILED"
+      && Number(existing.generation || 1) < 2
+      && typeof existing.lastError === "string"
+      && (/Request contains an invalid argument\./u.test(existing.lastError) || /Grounded research returned 0 durable sources/u.test(existing.lastError));
+    if (current.exists && !retryableInfrastructureFailure) return null;
     const jobId = randomUUID();
-    const task: TaskPayload = { corpusId: ACTIVE_CORPUS_ID, topicId: normalized.topicId, jobId, generation: 1, origin: "autonomous_pilot" };
-    transaction.create(ledgerRef, corpusRecord({
+    const generation = retryableInfrastructureFailure ? Number(existing?.generation || 1) + 1 : 1;
+    const task: TaskPayload = { corpusId: ACTIVE_CORPUS_ID, topicId: normalized.topicId, jobId, generation, origin: "autonomous_pilot" };
+    const ledger = corpusRecord({
       ...normalized,
       origin: "autonomous_pilot",
       autonomousPilotId: input.pilotId,
@@ -329,22 +336,27 @@ export async function claimAutonomousPilotTopic(input: { title: string; pilotId:
       currentStage: "queued",
       timelineId: null,
       activeJobId: jobId,
-      deterministicTaskIdentity: `${ACTIVE_CORPUS_ID}-${normalized.topicId}-g1`,
+      deterministicTaskIdentity: `${ACTIVE_CORPUS_ID}-${normalized.topicId}-g${generation}`,
       leaseOwner: null,
       leaseExpiresAt: null,
       attemptCount: 0,
       maximumAttempts: MAX_TOPIC_ATTEMPTS,
       nextRetryAt: null,
       lastError: null,
-      generation: 1,
-      createdAt: now,
+      generation,
+      createdAt: retryableInfrastructureFailure ? existing?.createdAt || now : now,
       updatedAt: now,
       publishedAt: null
-    }));
+    });
+    if (retryableInfrastructureFailure) {
+      transaction.update(ledgerRef, { ...ledger, retriedFromJobId: existing?.activeJobId || null, retriedAt: now });
+    } else {
+      transaction.create(ledgerRef, ledger);
+    }
     transaction.create(corpusCollection("generationJobs").doc(jobId), corpusRecord({
       jobId,
       topicId: normalized.topicId,
-      generation: 1,
+      generation,
       origin: "autonomous_pilot",
       autonomousPilotId: input.pilotId,
       pilotDossierId: input.dossierId,
