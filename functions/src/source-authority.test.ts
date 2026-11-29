@@ -107,14 +107,24 @@ test("Britannica plus an independent scholarly source satisfies major secondary 
   assert.deepEqual(result.claims[0]!.corroborationGroups, ["encyclopaedia-britannica", "ox.ac.uk"].sort());
 });
 
-test("multiple URLs from one publisher do not constitute independent corroboration", () => {
+test("Britannica alone certifies a direct routine factual milestone", () => {
+  const result = assessSourceAuthority({
+    timeline: timeline("A mission entered lunar orbit", "The mission entered lunar orbit in 1969 and completed its planned trajectory.", 5, ["source-1"], ["evidence-1"]),
+    sources: [source("source-1", "britannica.com")],
+    evidenceSegments: [evidence("evidence-1", "The mission entered lunar orbit in 1969 and completed its planned trajectory.", ["source-1"])]
+  });
+  assert.equal(result.claims[0]!.claimRisk, "routine_fact");
+  assert.equal(result.overallVerdict, "passed");
+});
+
+test("one direct scholarly source certifies a routine factual milestone", () => {
   const result = assessSourceAuthority({
     timeline: timeline("A constitutional settlement", "A constitutional settlement in 1969 reorganized the national government.", 5, ["source-1", "source-2"], ["evidence-1"]),
     sources: [source("source-1", "history.harvard.edu"), source("source-2", "news.harvard.edu")],
     evidenceSegments: [evidence("evidence-1", "A constitutional settlement in 1969 reorganized the national government.", ["source-1", "source-2"])]
   });
   assert.equal(result.claims[0]!.independentStrongSourceCount, 1);
-  assert.equal(result.overallVerdict, "failed");
+  assert.equal(result.overallVerdict, "passed");
 });
 
 test("materially conflicting strong evidence routes to exceptional review", () => {
@@ -140,7 +150,7 @@ test("weak-web disagreement cannot manufacture an authoritative conflict", () =>
     ]
   });
   assert.deepEqual(result.conflictFindings, []);
-  assert.equal(result.overallVerdict, "failed", "one non-definitive strong source still lacks major-claim corroboration");
+  assert.equal(result.overallVerdict, "passed", "a direct Britannica-level source certifies an ordinary factual milestone; weak-web disagreement is ignored");
 });
 
 test("routine facts still fail closed when only weak general-web evidence exists", () => {

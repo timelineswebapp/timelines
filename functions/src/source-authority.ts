@@ -2,7 +2,7 @@ import type { GeneratedTimeline, GroundedEvidenceSegment, SourceCandidate, Timel
 
 type GeneratedEvent = GeneratedTimeline["events"][number];
 
-export const SOURCE_AUTHORITY_POLICY_VERSION = "source-authority-v2.0.1-certified-2026-09-05";
+export const SOURCE_AUTHORITY_POLICY_VERSION = "source-authority-v2.1.0-routine-trusted-single-source-2026-11-29";
 
 export type SourceClassification =
   | "primary_institutional"
@@ -371,12 +371,21 @@ function classifyRisk(event: GeneratedEvent): ClaimRisk {
   const value = `${event.title} ${event.description}`.toLocaleLowerCase("en-US");
   if (/casualt|death toll|killed|genocide|war crime|ethnic cleansing|responsib|ongoing conflict|atrocit/u.test(value)) return "exceptional_high_risk";
   if (/disputed|controvers|accounts differ|historians debate|caused\b|responsible for|widely considered/u.test(value)) return "contested_interpretive";
-  return event.importance >= 4 ? "major_historical_milestone" : "routine_fact";
+  // Editorial prominence is not evidentiary risk. Ordinary dated historical
+  // facts may be central to a timeline and still be certified by one direct
+  // trusted record; only contested or high-risk claims need corroboration.
+  return "routine_fact";
 }
 
 function strongForClaim(evidence: ClaimEvidenceAssessment): boolean {
   if (evidence.claimRelevance !== "direct" || evidence.claimAuthority !== "authoritative") return false;
   return evidence.sourceAuthorityTier === "A" || evidence.sourceAuthorityTier === "A_B" || evidence.sourceAuthorityTier === "B" || evidence.sourceAuthorityTier === "C";
+}
+
+function sufficientSingleSourceForRoutineFact(evidence: ClaimEvidenceAssessment): boolean {
+  return evidence.claimRelevance === "direct"
+    && evidence.claimAuthority === "authoritative"
+    && (evidence.sourceAuthorityTier === "A" || evidence.sourceAuthorityTier === "A_B");
 }
 
 function tierRank(tier: AuthorityTier): number {
@@ -514,7 +523,9 @@ export function assessSourceAuthority(input: {
     const unresolvedIssues: string[] = [];
     if (linkedEvidence.length === 0) unresolvedIssues.push("No persisted grounded evidence segment resolves for the material claim.");
     if (strong.length === 0) unresolvedIssues.push("No strong claim-relevant authority supports the material claim.");
-    if (risk === "routine_fact" && corroborationGroups.length < 1) unresolvedIssues.push("Routine fact lacks one strong claim-relevant authority.");
+    if (risk === "routine_fact" && !assessedEvidence.some(sufficientSingleSourceForRoutineFact)) {
+      unresolvedIssues.push("Routine fact lacks one direct trusted primary, scholarly, or Britannica-level edited reference.");
+    }
     if (risk === "major_historical_milestone" && corroborationRequired && corroborationGroups.length < 2) unresolvedIssues.push("Major milestone lacks two independent strong authorities and has no definitive primary record.");
     if ((risk === "contested_interpretive" || risk === "exceptional_high_risk") && corroborationGroups.length < 2) unresolvedIssues.push("Contested or high-risk claim lacks multiple independent strong authorities.");
     if (conflicts.length > 0) unresolvedIssues.push("Material source conflict requires exceptional Governance review.");
