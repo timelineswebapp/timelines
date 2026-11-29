@@ -21,6 +21,7 @@ import { assessEditorialPlan, assessTimelineQuality, selectV3Chronology, upgrade
 import { assessReaderEditorialReview, READER_EDITORIAL_POLICY_VERSION, type ReaderEditorialAssessment } from "./editorial-reader";
 import {
   assessSourceAuthority,
+  buildEvidenceBoundCandidateTimeline,
   selectAuthoritativeEvidence,
   SOURCE_AUTHORITY_POLICY_VERSION,
   type SourceAuthorityAssessment
@@ -43,6 +44,14 @@ type LeaseResult = { acquired: true; displayTitle: string; normalizedTitle: stri
 
 function applyAuthorityEvidenceSelection(generation: GenerationResult, research: ResearchResult): GenerationResult {
   return { ...generation, timeline: selectAuthoritativeEvidence({ timeline: generation.timeline, sources: research.sources, evidenceSegments: research.evidenceSegments }) };
+}
+
+function assessEvidenceBoundEditorialPlan(displayTitle: string, plan: import("./schemas").TimelineEditorialPlan, research: ResearchResult) {
+  const candidateTimeline = buildEvidenceBoundCandidateTimeline({ displayTitle, plan, evidenceSegments: research.evidenceSegments });
+  return {
+    candidateTimeline,
+    authority: assessSourceAuthority({ timeline: candidateTimeline, sources: research.sources, evidenceSegments: research.evidenceSegments })
+  };
 }
 
 function stableJson(value: unknown): string {
@@ -678,6 +687,39 @@ export async function executeGeneration(payload: TaskPayload, leaseOwner: string
       await setStage(payload, `editorial_plan_repair_${planRepair}`);
       planResult = await generateEditorialPlan(lease.displayTitle, research, planReasons.join("\n"), planResult.plan.scope);
       planReasons = assessEditorialPlan({ plan: planResult.plan, allowedSourceRefs: new Set(research.sources.map((source) => source.sourceId)), allowedEvidenceRefs: new Set(research.evidenceSegments.map((segment) => segment.evidenceRef)) });
+    }
+    if (planReasons.length > 0) throw new Error(`Editorial plan did not pass deterministic validation: ${planReasons.join(" ")}`);
+
+    // Evidence must constrain candidate selection before Gemini writes
+    // reader-facing prose. This prevents a plausible but unsupported event
+    // from reaching the later, more expensive generation stages.
+    let evidenceBoundPlan = assessEvidenceBoundEditorialPlan(lease.displayTitle, planResult.plan, research);
+    for (let sourcePlanRepair = 1; evidenceBoundPlan.authority.overallVerdict !== "passed" && sourcePlanRepair <= 2; sourcePlanRepair += 1) {
+      await setStage(payload, `evidence_bound_plan_research_${sourcePlanRepair}`);
+      const supplemental = await researchAuthorityGaps(
+        lease.displayTitle,
+        evidenceBoundPlan.candidateTimeline,
+        evidenceBoundPlan.authority.unresolvedSourceIssues
+      );
+      research = mergeResearchResults(research, supplemental);
+      sourceSnapshotId = await persistResearch(payload, research);
+      await setStage(payload, `evidence_bound_plan_repair_${sourcePlanRepair}`);
+      planResult = await generateEditorialPlan(
+        lease.displayTitle,
+        research,
+        [
+          "Selected candidates must be direct, source-supported dated events.",
+          "Do not select a candidate unless the supplied exact evidence directly supports its title and date.",
+          ...evidenceBoundPlan.authority.unresolvedSourceIssues
+        ].join("\n").slice(0, 8_000),
+        planResult.plan.scope
+      );
+      planReasons = assessEditorialPlan({ plan: planResult.plan, allowedSourceRefs: new Set(research.sources.map((source) => source.sourceId)), allowedEvidenceRefs: new Set(research.evidenceSegments.map((segment) => segment.evidenceRef)) });
+      if (planReasons.length > 0) throw new Error(`Evidence-bound editorial plan did not pass deterministic validation: ${planReasons.join(" ")}`);
+      evidenceBoundPlan = assessEvidenceBoundEditorialPlan(lease.displayTitle, planResult.plan, research);
+    }
+    if (evidenceBoundPlan.authority.overallVerdict !== "passed") {
+      throw new Error(`Evidence-bound editorial plan lacks claim-level authority: ${evidenceBoundPlan.authority.unresolvedSourceIssues.join(" ")}`);
     }
     await setStage(payload, "editorial_intelligence");
     let generation = applyAuthorityEvidenceSelection(await generateStructuredTimeline(lease.displayTitle, research, planResult.plan), research);

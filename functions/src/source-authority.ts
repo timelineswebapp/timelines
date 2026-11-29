@@ -1,4 +1,4 @@
-import type { GeneratedTimeline, GroundedEvidenceSegment, SourceCandidate } from "./schemas";
+import type { GeneratedTimeline, GroundedEvidenceSegment, SourceCandidate, TimelineEditorialPlan } from "./schemas";
 
 type GeneratedEvent = GeneratedTimeline["events"][number];
 
@@ -83,6 +83,49 @@ export type SourceAuthorityAssessment = {
   policyLimitations: string[];
   overallVerdict: ClaimEvidenceVerdict;
 };
+
+/**
+ * Converts the editorially selected candidates into a deliberately minimal
+ * candidate timeline for source certification.  This runs before prose
+ * generation: Gemini may not turn a candidate into reader-facing text until
+ * its dated claim is already supported by the grounded evidence catalogue.
+ */
+export function buildEvidenceBoundCandidateTimeline(input: {
+  displayTitle: string;
+  plan: TimelineEditorialPlan;
+  evidenceSegments: GroundedEvidenceSegment[];
+}): GeneratedTimeline {
+  const evidenceByRef = new Map(input.evidenceSegments.map((segment) => [segment.evidenceRef, segment]));
+  const events = input.plan.candidates.filter((candidate) => candidate.selected).map((candidate) => {
+    const evidenceRefs = Array.from(new Set(candidate.evidenceRefs.filter((reference) => evidenceByRef.has(reference))));
+    const sourceRefs = Array.from(new Set(evidenceRefs.flatMap((reference) => evidenceByRef.get(reference)?.sourceRefs || [])));
+    const importance = candidate.editorialClass === "ESSENTIAL" ? 5 : candidate.editorialClass === "MAJOR" ? 4 : 3;
+    return {
+      date: candidate.date,
+      datePrecision: candidate.datePrecision,
+      sortYear: candidate.sortYear,
+      sortMonth: candidate.sortMonth,
+      sortDay: candidate.sortDay,
+      title: candidate.title,
+      // Candidate wording is intentionally all the certification stage can
+      // inspect. Reader-facing generation happens only after this passes.
+      description: `Evidence-bound milestone: ${candidate.title}. ${candidate.selectionRationale}`,
+      evidenceSummary: `Grounded evidence selected for ${candidate.title}.`,
+      importance,
+      location: null,
+      sourceRefs,
+      evidenceRefs,
+      tags: ["evidence-bound"]
+    };
+  });
+  return {
+    title: `Timeline of ${input.displayTitle}`,
+    description: `An evidence-bound candidate chronology for ${input.displayTitle}, limited to dated milestones supported by grounded source material.`,
+    category: "History",
+    tags: ["history", "evidence-bound"],
+    events
+  };
+}
 
 const DOMAIN_PRIORS: Readonly<Record<string, { classification: SourceClassification; tier: AuthorityTier; identity?: string }>> = {
   "apnews.com": { classification: "high_quality_journalism", tier: "B", identity: "associated-press" },
