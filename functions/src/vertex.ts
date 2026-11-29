@@ -217,27 +217,40 @@ function groundedResearchResult(prompt: string, startedAt: string, response: Gro
 }
 
 export async function researchTopic(displayTitle: string): Promise<ResearchResult> {
-  const prompt = [
+  const basePrompt = [
     "Research the historical topic below for an evidence-led chronological timeline.",
     "Use Google Search. Prefer primary sources, public institutions, universities, recognized reference works, and reputable publishers.",
     "Identify pivotal dates, competing interpretations, major phases, major dimensions, likely omissions, and the subject's current or terminal state. Do not overfocus on the earliest well-documented period.",
     "Use search coverage broad enough to support significance-based selection across the title's full implied scope. Do not invent citations.",
     `Topic: ${displayTitle}`
   ].join("\n");
-  const startedAt = new Date().toISOString();
   let providerCallCount = 0;
-  const response = await withVertexRetry("grounded_research", () => ai.models.generateContent({
-    model: VERTEX_MODEL,
-    contents: prompt,
-    config: {
-      tools: [{ googleSearch: {} }],
-      temperature: 0,
-      maxOutputTokens: 6000,
-      abortSignal: AbortSignal.timeout(120_000)
+  let lastError: unknown;
+  for (let researchAttempt = 1; researchAttempt <= 3; researchAttempt += 1) {
+    const prompt = researchAttempt === 1 ? basePrompt : [
+      basePrompt,
+      "The prior grounded response did not contain enough durable, attributable source links. Repeat the research with Google Search and return source-linked factual material from at least two distinct durable sources."
+    ].join("\n\n");
+    const startedAt = new Date().toISOString();
+    try {
+      const response = await withVertexRetry("grounded_research", () => ai.models.generateContent({
+        model: VERTEX_MODEL,
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          temperature: 0,
+          maxOutputTokens: 6000,
+          abortSignal: AbortSignal.timeout(120_000)
+        }
+      }), 1, () => { providerCallCount += 1; });
+      const result = groundedResearchResult(prompt, startedAt, response as GroundedResponse);
+      return { ...result, researchMetrics: { groundedSearchCallCount: providerCallCount, additionalVertexCallCount: Math.max(0, providerCallCount - 1), repairCallCount: 0 } };
+    } catch (error) {
+      lastError = error;
+      console.error(JSON.stringify({ severity: researchAttempt === 3 ? "ERROR" : "WARNING", component: "grounded_research", attempt: researchAttempt, message: error instanceof Error ? error.message : String(error) }));
     }
-  }), 3, () => { providerCallCount += 1; });
-  const result = groundedResearchResult(prompt, startedAt, response as GroundedResponse);
-  return { ...result, researchMetrics: { groundedSearchCallCount: providerCallCount, additionalVertexCallCount: Math.max(0, providerCallCount - 1), repairCallCount: 0 } };
+  }
+  throw lastError;
 }
 
 export async function researchAuthorityGaps(displayTitle: string, claims: GeneratedTimeline, unresolvedIssues: string[]): Promise<ResearchResult> {

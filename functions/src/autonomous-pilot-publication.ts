@@ -71,7 +71,21 @@ export async function dispatchAutonomousPilotPublication(request: Request, respo
         await preflight.create({ cardId, title, origin, state: "EXCLUDED", reason: "BERLIN_OR_INVALID_CANDIDATE", createdAt: now });
         return { status: "EXCLUDED" as const, cardId };
       }
-      const research = await researchTopic(title);
+      let research: import("./vertex").ResearchResult;
+      try {
+        research = await researchTopic(title);
+      } catch (error) {
+        await preflight.create({
+          cardId,
+          title,
+          origin,
+          state: "DEFERRED",
+          reason: "GROUNDING_INSUFFICIENT_DURABLE_SOURCES",
+          error: error instanceof Error ? error.message : String(error),
+          createdAt: now
+        });
+        return { status: "DEFERRED" as const, cardId };
+      }
       const assessment = assessResearchSourcePreflight(research.sources);
       if (!assessment.admitted) {
         await preflight.create({ cardId, title, origin, state: "DEFERRED", reason: "INSUFFICIENT_INDEPENDENT_STRONG_SOURCES", assessment, execution: research.execution, createdAt: now });
