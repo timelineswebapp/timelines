@@ -582,6 +582,10 @@ export async function generateEditorialPlan(displayTitle: string, research: Rese
         }
       }
       const plan = normalizeEditorialSelection(timelineEditorialPlanSchema.parse(raw));
+      // A repair may improve candidate selection but may not redefine the
+      // already accepted scope contract. Reapply it after server-owned
+      // normalization so bounded repairs cannot drift the topic.
+      if (lockedScope) plan.scope = structuredClone(lockedScope);
       const requiredScopeValues = [plan.scope.subjectClass, plan.scope.titlePromise, plan.scope.openingCriterion, plan.scope.terminalCriterion, plan.scope.selectedSetRationale];
       if (requiredScopeValues.some((value) => typeof value !== "string") || !plan.scope.inclusionRules?.length || !plan.scope.exclusionRules?.length) {
         throw new z.ZodError([{ code: z.ZodIssueCode.custom, path: ["scope"], message: "New editorial plans require the complete explicit editorial scope contract." }]);
