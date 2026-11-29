@@ -85,7 +85,7 @@ export async function dispatchAutonomousPilotPublication(request: Request, respo
     // server-owned intake policy, not a publication bypass; every result still
     // crosses the same evidence, quality, source-authority, and Governance gates.
     for (const [index, title] of TRUSTED_SEED_TOPICS.entries()) {
-      const result = await enqueueCandidate(`trusted-seed-${index + 1}`, title, "trusted_seed");
+      const result = await enqueueCandidate(`trusted-seed-v2-${index + 1}`, title, "trusted_seed");
       if (result) {
         response.status(200).json({ ok: true, data: result });
         return;

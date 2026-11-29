@@ -397,22 +397,22 @@ function editorialPlanJsonSchema() {
         }
       },
       candidates: {
-        type: "array", minItems: 8, maxItems: 12,
+        type: "array",
         items: {
           type: "object", additionalProperties: false,
           required: ["candidateId", "title", "date", "datePrecision", "sortYear", "sortMonth", "sortDay", "semanticType", "editorialClass", "narrativeRole", "selectionRationale", "eraIds", "dimensionIds", "significance", "significanceRationale", "sourceRefs", "evidenceRefs", "selected", "rejectionReason"],
           properties: {
             candidateId: { type: "string" }, title: { type: "string" }, date: { type: "string" }, datePrecision: { type: "string", enum: ["year", "month", "day", "approximate"] }, sortYear: { type: "integer" }, sortMonth: { anyOf: [{ type: "integer", minimum: 1, maximum: 12 }, { type: "null" }] }, sortDay: { anyOf: [{ type: "integer", minimum: 1, maximum: 31 }, { type: "null" }] }, semanticType: { type: "string", enum: ["EVENT", "STATE_LEGACY", "CONTEXT", "FUTURE"] },
             editorialClass: { type: "string", enum: ["ESSENTIAL", "MAJOR", "SUPPORTING", "EXCLUDE"] }, narrativeRole: { type: "string", enum: ["OPENING", "TURNING_POINT", "MAJOR_DEVELOPMENT", "TERMINAL", "SUPPORTING", "CONTEXTUAL"] }, selectionRationale: { type: "string" },
-            eraIds: { type: "array", minItems: 1, maxItems: 4, items: { type: "string" } }, dimensionIds: { type: "array", minItems: 1, maxItems: 4, items: { type: "string" } },
+            eraIds: { type: "array", items: { type: "string" } }, dimensionIds: { type: "array", items: { type: "string" } },
             significance: { type: "object", additionalProperties: false, required: ["consequence", "structuralChange", "innovation", "adoption", "institutionalImportance", "socialImpact", "persistence"], properties: { consequence: score, structuralChange: score, innovation: score, adoption: score, institutionalImportance: score, socialImpact: score, persistence: score } },
-            significanceRationale: { type: "string" }, sourceRefs: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } }, evidenceRefs: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } },
+            significanceRationale: { type: "string" }, sourceRefs: { type: "array", items: { type: "string" } }, evidenceRefs: { type: "array", items: { type: "string" } },
             selected: { type: "boolean" }, rejectionReason: { anyOf: [{ type: "string" }, { type: "null" }] }
           }
         }
       },
-      redundancyReview: { type: "array", maxItems: 8, items: { type: "object", additionalProperties: false, required: ["candidateIds", "resolution", "rationale"], properties: { candidateIds: { type: "array", minItems: 2, maxItems: 6, items: { type: "string" } }, resolution: { type: "string", enum: ["distinct", "merged", "excluded", "excessive_unresolved"] }, rationale: { type: "string" } } } },
-      omissionReview: { type: "array", maxItems: 8, items: { type: "object", additionalProperties: false, required: ["development", "significance", "resolution", "classification", "candidateId", "evidenceRefs", "rationale"], properties: { development: { type: "string" }, significance: { type: "string" }, resolution: { type: "string", enum: ["represented", "grounded_candidate_added", "not_applicable", "unresolved"] }, classification: { type: "string", enum: ["missing_material_milestone", "contextual_non_event_theme", "outside_declared_scope", "inappropriate_for_granularity", "already_adequately_represented"] }, candidateId: { anyOf: [{ type: "string" }, { type: "null" }] }, evidenceRefs: { type: "array", maxItems: 3, items: { type: "string" } }, rationale: { type: "string" } } } }
+      redundancyReview: { type: "array", items: { type: "object", additionalProperties: false, required: ["candidateIds", "resolution", "rationale"], properties: { candidateIds: { type: "array", items: { type: "string" } }, resolution: { type: "string", enum: ["distinct", "merged", "excluded", "excessive_unresolved"] }, rationale: { type: "string" } } } },
+      omissionReview: { type: "array", items: { type: "object", additionalProperties: false, required: ["development", "significance", "resolution", "classification", "candidateId", "evidenceRefs", "rationale"], properties: { development: { type: "string" }, significance: { type: "string" }, resolution: { type: "string", enum: ["represented", "grounded_candidate_added", "not_applicable", "unresolved"] }, classification: { type: "string", enum: ["missing_material_milestone", "contextual_non_event_theme", "outside_declared_scope", "inappropriate_for_granularity", "already_adequately_represented"] }, candidateId: { anyOf: [{ type: "string" }, { type: "null" }] }, evidenceRefs: { type: "array", items: { type: "string" } }, rationale: { type: "string" } } } }
     }
   };
 }
@@ -482,7 +482,7 @@ export async function generateEditorialPlan(displayTitle: string, research: Rese
           Array.isArray(candidate.evidenceRefs) && candidate.evidenceRefs.some((ref) => typeof ref === "string" && evidenceByRef.has(ref)) &&
           Array.isArray(candidate.eraIds) && candidate.eraIds.length > 0 &&
           Array.isArray(candidate.dimensionIds) && candidate.dimensionIds.length > 0
-        );
+        ).slice(0, 12);
         for (const candidate of raw.candidates) {
           candidate.evidenceRefs = candidate.evidenceRefs!.filter((ref) => typeof ref === "string" && evidenceByRef.has(ref));
           if (!Array.isArray(candidate.sourceRefs) || candidate.sourceRefs.length === 0) {
@@ -493,9 +493,9 @@ export async function generateEditorialPlan(displayTitle: string, research: Rese
       const candidateIds = new Set((raw.candidates || []).map((candidate) => candidate.candidateId).filter((value): value is string => typeof value === "string"));
       if (Array.isArray(raw.redundancyReview)) {
         for (const review of raw.redundancyReview) if (Array.isArray(review.candidateIds)) review.candidateIds = review.candidateIds.filter((value) => typeof value === "string" && candidateIds.has(value));
-        raw.redundancyReview = raw.redundancyReview.filter((review) => Array.isArray(review.candidateIds) && review.candidateIds.length >= 2).slice(0, 20);
+        raw.redundancyReview = raw.redundancyReview.filter((review) => Array.isArray(review.candidateIds) && review.candidateIds.length >= 2).slice(0, 8);
       }
-      if (Array.isArray(raw.omissionReview)) raw.omissionReview = raw.omissionReview.slice(0, 20);
+      if (Array.isArray(raw.omissionReview)) raw.omissionReview = raw.omissionReview.slice(0, 8);
       if (Array.isArray(raw.omissionReview)) for (const omission of raw.omissionReview) {
         if (typeof omission.significance === "string" && omission.significance.trim().length < 10) omission.significance = `${omission.significance.trim()} significance`;
         if (typeof omission.rationale === "string" && omission.rationale.trim().length < 10) omission.rationale = `${omission.rationale.trim()} assessment`;
