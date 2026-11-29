@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assessEditorialPlan, assessTimelineQuality, classifyOmission, editorialScopesMatch, inferLegacyCandidateSemanticType, normalizeGeneratedTimeline, selectV3Chronology, upgradeLegacyPlanForV3 } from "./quality";
+import { normalizeEditorialSelection } from "./vertex";
 import { evaluateRoutinePolicy } from "./pipeline";
 import type { ReaderEditorialAssessment } from "./editorial-reader";
 import { SOURCE_AUTHORITY_POLICY_VERSION, type SourceAuthorityAssessment } from "./source-authority";
@@ -292,6 +293,34 @@ test("explicit editorial contract requires opening, turning point, terminal, and
   const reasons = assessEditorialPlan({ plan: value.plan, allowedSourceRefs: new Set(["source-1"]), allowedEvidenceRefs: new Set(["evidence-1"]), currentYear: 2026 });
   assert.match(reasons.join("\n"), /no selected TURNING_POINT/);
   assert.match(reasons.join("\n"), /ESSENTIAL candidate/);
+});
+
+test("server-owned editorial normalization repairs provider selection metadata without changing grounded candidates", () => {
+  const value = fixture({ topic: "A Bounded Mission", type: "closed_episode", ongoing: false, start: 1968, end: 1968,
+    eras: [{ id: "preparation", start: 1968, end: 1968 }, { id: "mission", start: 1968, end: 1968 }, { id: "return", start: 1968, end: 1968 }],
+    events: Array.from({ length: 7 }, (_, index) => ({ year: 1968, title: `Mission event ${index + 1}`, era: index < 2 ? "preparation" : index < 5 ? "mission" : "return" }))
+  });
+  applyEditorialContract(value.plan, "episode");
+  value.plan.candidates.forEach((candidate, index) => {
+    candidate.selected = index === 0;
+    candidate.rejectionReason = index === 0 ? null : "Provider left this grounded event out of the initial chronology.";
+    candidate.narrativeRole = index === 0 ? "CONTEXTUAL" : "SUPPORTING";
+  });
+  value.plan.omissionReview = [{
+    development: "An unselected free-text observation",
+    significance: "The provider mentioned a possible additional detail without a selected candidate.",
+    resolution: "unresolved",
+    classification: "missing_material_milestone",
+    candidateId: null,
+    evidenceRefs: ["evidence-1"],
+    rationale: "The observation remains diagnostic until a grounded selected event represents it."
+  }];
+  const normalized = normalizeEditorialSelection(value.plan);
+  assert.equal(normalized.candidates.filter((candidate) => candidate.selected).length, 7);
+  assert.equal(normalized.candidates.filter((candidate) => candidate.narrativeRole === "OPENING").length, 1);
+  assert.equal(normalized.candidates.filter((candidate) => candidate.narrativeRole === "TURNING_POINT").length, 1);
+  assert.equal(normalized.candidates.filter((candidate) => candidate.narrativeRole === "TERMINAL").length, 1);
+  assert.deepEqual(assessEditorialPlan({ plan: normalized, allowedSourceRefs: new Set(["source-1"]), allowedEvidenceRefs: new Set(["evidence-1"]), currentYear: 2026 }), []);
 });
 
 test("heterogeneous editorial excellence corpus covers every required temporal and subject structure", () => {

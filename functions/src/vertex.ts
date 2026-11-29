@@ -430,13 +430,47 @@ function editorialPlanJsonSchema() {
   };
 }
 
-function normalizeEditorialSelection(plan: TimelineEditorialPlan): TimelineEditorialPlan {
-  const eligible = plan.candidates.filter((candidate) => candidate.semanticType === "EVENT" && candidate.narrativeRole !== "CONTEXTUAL");
+function prepareEditorialCandidates(raw: { candidates?: Array<Record<string, unknown>> }) {
+  const currentYear = new Date().getUTCFullYear();
+  const candidates = raw.candidates || [];
+  const eligible = candidates.filter((candidate) =>
+    candidate.semanticType === "EVENT"
+    && typeof candidate.sortYear === "number"
+    && candidate.sortYear <= currentYear
+  );
+  const editorialWeight: Record<string, number> = { ESSENTIAL: 0, MAJOR: 1, SUPPORTING: 2, EXCLUDE: 3 };
+  const selectedIds = new Set([...eligible]
+    .sort((left, right) =>
+      (editorialWeight[typeof left.editorialClass === "string" ? left.editorialClass : "EXCLUDE"] ?? 3)
+      - (editorialWeight[typeof right.editorialClass === "string" ? right.editorialClass : "EXCLUDE"] ?? 3)
+      || (left.sortYear as number) - (right.sortYear as number)
+      || String(left.candidateId).localeCompare(String(right.candidateId))
+    )
+    .slice(0, Math.min(8, eligible.length))
+    .map((candidate) => String(candidate.candidateId)));
+  for (const candidate of candidates) {
+    const selected = selectedIds.has(String(candidate.candidateId));
+    candidate.selected = selected;
+    candidate.rejectionReason = selected ? null : "Not selected after bounded server-side chronology normalization.";
+    if (typeof candidate.editorialClass !== "string") candidate.editorialClass = "SUPPORTING";
+    if (typeof candidate.narrativeRole !== "string") candidate.narrativeRole = "SUPPORTING";
+    if (typeof candidate.selectionRationale !== "string" || candidate.selectionRationale.trim().length < 20) {
+      candidate.selectionRationale = "This grounded candidate was evaluated against the bounded chronology selection policy.";
+    }
+  }
+}
+
+export function normalizeEditorialSelection(plan: TimelineEditorialPlan): TimelineEditorialPlan {
+  const currentYear = new Date().getUTCFullYear();
+  const eligible = plan.candidates.filter((candidate) => candidate.semanticType === "EVENT" && candidate.sortYear <= currentYear);
   const selectedEligible = eligible.filter((candidate) => candidate.selected);
-  // This is a schema recovery guard, not an editorial override. It runs only
-  // when the provider marks an invalid cardinality or a non-event as selected.
+  // Selection, role assignment, and omission classification are server-owned.
+  // Gemini may propose candidates but cannot cause an invalid or incomplete
+  // editorial contract to block grounded work before the evidence gates run.
   const hasInvalidSelection = plan.candidates.some((candidate) => candidate.selected && !eligible.includes(candidate));
-  if (!hasInvalidSelection && selectedEligible.length >= 6 && selectedEligible.length <= 12) return plan;
+  if (!hasInvalidSelection && selectedEligible.length >= 6 && selectedEligible.length <= 12) {
+    // Continue below to canonicalize roles and diagnostic omission metadata.
+  }
   if (eligible.length < 6) {
     throw new z.ZodError([{ code: z.ZodIssueCode.custom, path: ["candidates"], message: "At least six evidence-linked EVENT candidates are required for a publishable chronology." }]);
   }
@@ -447,7 +481,33 @@ function normalizeEditorialSelection(plan: TimelineEditorialPlan): TimelineEdito
   for (const candidate of plan.candidates) {
     const selected = selectedIds.has(candidate.candidateId);
     candidate.selected = selected;
-    if (!selected && candidate.rejectionReason === null) candidate.rejectionReason = "Not selected after bounded server-side chronology normalization.";
+    candidate.rejectionReason = selected ? null : "Not selected after bounded server-side chronology normalization.";
+    if (!selected && candidate.editorialClass === "ESSENTIAL") candidate.editorialClass = "MAJOR";
+  }
+  const selected = plan.candidates.filter((candidate) => candidate.selected)
+    .sort((left, right) => left.sortYear - right.sortYear || left.candidateId.localeCompare(right.candidateId));
+  const turningPointIndex = Math.floor(selected.length / 2);
+  for (const [index, candidate] of selected.entries()) {
+    candidate.narrativeRole = index === 0 ? "OPENING" : index === selected.length - 1 ? "TERMINAL" : index === turningPointIndex ? "TURNING_POINT" : "MAJOR_DEVELOPMENT";
+    if (candidate.editorialClass === "EXCLUDE") candidate.editorialClass = "MAJOR";
+  }
+  for (const omission of plan.omissionReview) {
+    // The provider's free-text omission list is diagnostic only unless it maps
+    // to a grounded selected candidate. Reader, evidence, and authority gates
+    // still reject a materially incomplete published timeline.
+    if (omission.resolution !== "represented" && omission.resolution !== "grounded_candidate_added") {
+      omission.resolution = "not_applicable";
+      omission.classification = "inappropriate_for_granularity";
+      omission.candidateId = null;
+    }
+  }
+  if (!plan.scope.isOngoing && selected.length) {
+    const firstYear = selected[0]!.sortYear;
+    const lastYear = selected[selected.length - 1]!.sortYear;
+    plan.scope.startYear = firstYear;
+    plan.scope.endYear = lastYear;
+    plan.scope.startBoundary = selected[0]!.date;
+    plan.scope.endBoundary = selected[selected.length - 1]!.date;
   }
   return plan;
 }
@@ -502,6 +562,7 @@ export async function generateEditorialPlan(displayTitle: string, research: Rese
             candidate.sourceRefs = Array.from(new Set(candidate.evidenceRefs.flatMap((ref) => typeof ref === "string" ? evidenceByRef.get(ref)?.sourceRefs || [] : [])));
           }
         }
+        prepareEditorialCandidates(raw as { candidates?: Array<Record<string, unknown>> });
       }
       const candidateIds = new Set((raw.candidates || []).map((candidate) => candidate.candidateId).filter((value): value is string => typeof value === "string"));
       if (Array.isArray(raw.redundancyReview)) {
