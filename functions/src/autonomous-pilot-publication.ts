@@ -2,9 +2,12 @@ import type { Request, Response } from "express";
 import { Timestamp } from "firebase-admin/firestore";
 import { db } from "./firestore";
 import { claimAutonomousPilotTopic } from "./topic-ledger";
+import { assessResearchSourcePreflight } from "./source-authority";
+import { researchTopic } from "./vertex";
 
 const PILOT_ID = process.env.AUTONOMOUS_PILOT_SOURCE_ID || "";
 const MAX_PROMOTIONS = 40;
+const MAX_PREFLIGHTS = 100;
 
 function requireScheduler(request: Request, response: Response): boolean {
   if (!request.header("x-cloudscheduler") && !request.header("x-cloud-scheduler") && process.env.FUNCTIONS_EMULATOR !== "true") {
@@ -44,41 +47,43 @@ export async function dispatchAutonomousPilotPublication(request: Request, respo
     const pilot = db.collection("nonPublicFactoryPilots").doc(pilotId);
     const pilotSnapshot = await pilot.get();
     if (!pilotSnapshot.exists || pilotSnapshot.data()?.status !== "COMPLETE") throw new Error("Pilot is not complete.");
-    const priorPromotions = await pilot.collection("promotionAttempts").count().get();
-    if (priorPromotions.data().count >= MAX_PROMOTIONS) {
-      response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "PROMOTION_CAP_REACHED" } });
-      return;
-    }
+    // Pilot dossiers were intentionally broad cost-measurement artifacts. They
+    // remain immutable research evidence, but are retired from publication
+    // consideration after the authority gate demonstrated inadequate sources.
     const dossiers = await pilot.collection("dossiers").orderBy("createdAt", "asc").limit(MAX_PROMOTIONS).get();
     for (const dossier of dossiers.docs) {
       const attempt = pilot.collection("promotionAttempts").doc(dossier.id);
       if ((await attempt.get()).exists) continue;
-      const data = dossier.data();
-      const now = Timestamp.now();
-      if (!isEligibleDossier(data)) {
-        await attempt.create({ dossierId: dossier.id, state: "REJECTED", reason: "PILOT_DOSSIER_PROVENANCE_INVALID", createdAt: now });
-        continue;
-      }
-      if (excluded(data.title)) {
-        await attempt.create({ dossierId: dossier.id, title: data.title, state: "EXCLUDED", reason: "BERLIN_HELD_FROM_AUTONOMOUS_PUBLICATION", createdAt: now });
-        continue;
-      }
-      const task = await claimAutonomousPilotTopic({ title: data.title, pilotId, dossierId: dossier.id });
-      await attempt.create({
-        dossierId: dossier.id,
-        title: data.title,
-        sourceCount: data.sources.length,
-        evidenceSegmentCount: data.evidenceSegments.length,
-        state: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED",
-        topicId: task?.topicId ?? null,
-        jobId: task?.jobId ?? null,
-        pipeline: "existing-governed-generation",
-        createdAt: now
-      });
-      response.status(200).json({ ok: true, data: { status: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", dossierId: dossier.id, topicId: task?.topicId ?? null } });
+      await attempt.create({ dossierId: dossier.id, title: String(dossier.data().title || ""), state: "RETIRED", reason: "BROAD_COST_MEASUREMENT_DOSSIER_NOT_PUBLICATION_CANDIDATE", createdAt: Timestamp.now() });
+    }
+    const preflightCount = await pilot.collection("sourcePreflights").count().get();
+    if (preflightCount.data().count >= MAX_PREFLIGHTS) {
+      response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "PREFLIGHT_CAP_REACHED" } });
       return;
     }
-    response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "NO_REMAINING_DOSSIERS" } });
+    const cards = await pilot.collection("discoveryCards").orderBy("createdAt", "asc").limit(MAX_PREFLIGHTS).get();
+    for (const card of cards.docs) {
+      const preflight = pilot.collection("sourcePreflights").doc(card.id);
+      if ((await preflight.get()).exists) continue;
+      const title = String(card.data().title || "").trim();
+      const now = Timestamp.now();
+      if (title.length < 3 || excluded(title)) {
+        await preflight.create({ cardId: card.id, title, state: "EXCLUDED", reason: "BERLIN_OR_INVALID_CANDIDATE", createdAt: now });
+        continue;
+      }
+      const research = await researchTopic(title);
+      const assessment = assessResearchSourcePreflight(research.sources);
+      if (!assessment.admitted) {
+        await preflight.create({ cardId: card.id, title, state: "DEFERRED", reason: "INSUFFICIENT_INDEPENDENT_STRONG_SOURCES", assessment, execution: research.execution, createdAt: now });
+        response.status(200).json({ ok: true, data: { status: "DEFERRED", cardId: card.id } });
+        return;
+      }
+      const task = await claimAutonomousPilotTopic({ title, pilotId, dossierId: card.id });
+      await preflight.create({ cardId: card.id, title, state: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", assessment, execution: research.execution, topicId: task?.topicId ?? null, jobId: task?.jobId ?? null, createdAt: now });
+      response.status(200).json({ ok: true, data: { status: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", cardId: card.id, topicId: task?.topicId ?? null } });
+      return;
+    }
+    response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "NO_REMAINING_SOURCE_PREFLIGHTS" } });
   } catch (error) {
     console.error(JSON.stringify({ severity: "ERROR", component: "autonomous_pilot_publication", message: error instanceof Error ? error.message : String(error) }));
     response.status(500).json({ ok: false, error: { code: "PILOT_PROMOTION_FAILED", message: "Autonomous pilot promotion failed closed." } });

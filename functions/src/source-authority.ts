@@ -256,6 +256,24 @@ function sourcePrior(source: SourceCandidate): SourceInventoryItem {
   };
 }
 
+/** Cheap, server-owned admission check used before a candidate can consume a
+ * full generation run. This is intentionally weaker than claim-level
+ * certification but never treats general web grounding as publication-ready. */
+export function assessResearchSourcePreflight(sources: SourceCandidate[]) {
+  const inventory = sources.map(sourcePrior);
+  const strong = inventory.filter((source) => ["A", "A_B", "B"].includes(source.authorityTier)
+    && source.sourceClassification !== "wikipedia");
+  const independent = new Set(strong.map((source) => source.independenceKey));
+  const institutionalOrScholarly = strong.some((source) => source.sourceClassification === "primary_institutional" || source.sourceClassification === "scholarly");
+  return {
+    admitted: independent.size >= 2 && institutionalOrScholarly,
+    sourceCount: inventory.length,
+    strongIndependentSourceCount: independent.size,
+    institutionalOrScholarly,
+    strongDomains: Array.from(new Set(strong.map((source) => source.domain))).sort()
+  };
+}
+
 function relevance(event: GeneratedEvent, evidence: GroundedEvidenceSegment): ClaimRelevance {
   const claimTokens = tokens(`${event.title} ${event.description}`);
   const evidenceTokens = tokens(evidence.exactEvidence);
