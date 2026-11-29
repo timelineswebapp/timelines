@@ -8,6 +8,7 @@ import { evidenceFirstTaskPayloadSchema, institutionalTaskPayloadSchema, taskPay
 import { claimAutonomousTopic, retryDeferredEnqueues } from "./topic-ledger";
 import { discoverTopics } from "./vertex";
 import { runNonPublicCostPilot } from "./non-public-cost-pilot";
+import { dispatchAutonomousPilotPublication } from "./autonomous-pilot-publication";
 
 function taskName(request: Request) {
   return request.header("x-cloudtasks-taskname") || request.header("x-cloud-tasks-taskname") || "";
@@ -144,3 +145,4 @@ export async function topicDiscovery(request: Request, response: Response) {
 
 /** Isolated, Scheduler-only, non-public cost measurement path. */
 export const nonPublicCostPilot = runNonPublicCostPilot;
+export const autonomousPilotPublication = dispatchAutonomousPilotPublication;

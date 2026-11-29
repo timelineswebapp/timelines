@@ -31,7 +31,7 @@ export type GenerationRetryQueueSummary = {
   topicId: string;
   jobId: string;
   generation: number;
-  origin: "user" | "autonomous";
+  origin: "user" | "autonomous" | "autonomous_pilot";
   state: "RETRY_SCHEDULED";
   nextRetryAt: string;
   updatedAt: string;
@@ -43,7 +43,7 @@ export type GenerationEnqueueFailureSummary = {
   topicId: string;
   jobId: string;
   generation: number;
-  origin: "user" | "autonomous";
+  origin: "user" | "autonomous" | "autonomous_pilot";
   state: "FAILED";
   failedAt: string;
   enqueueRetryCount: number;
@@ -306,6 +306,75 @@ export async function claimAutonomousTopic(title: string, significance: string, 
   return result;
 }
 
+/**
+ * Creates a one-way, auditable hand-off from a completed non-public pilot dossier
+ * into the existing governed generation pipeline. It never accepts client input.
+ */
+export async function claimAutonomousPilotTopic(input: { title: string; pilotId: string; dossierId: string }) {
+  const normalized = normalizeTopic(input.title, "en", ACTIVE_CORPUS_ID);
+  const ledgerRef = corpusCollection("topicLedgers").doc(normalized.topicId);
+  const now = Timestamp.now();
+  const result = await db.runTransaction(async (transaction) => {
+    const current = await transaction.get(ledgerRef);
+    if (current.exists) return null;
+    const jobId = randomUUID();
+    const task: TaskPayload = { corpusId: ACTIVE_CORPUS_ID, topicId: normalized.topicId, jobId, generation: 1, origin: "autonomous_pilot" };
+    transaction.create(ledgerRef, corpusRecord({
+      ...normalized,
+      origin: "autonomous_pilot",
+      autonomousPilotId: input.pilotId,
+      pilotDossierId: input.dossierId,
+      priority: 100,
+      state: "QUEUED",
+      currentStage: "queued",
+      timelineId: null,
+      activeJobId: jobId,
+      deterministicTaskIdentity: `${ACTIVE_CORPUS_ID}-${normalized.topicId}-g1`,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      attemptCount: 0,
+      maximumAttempts: MAX_TOPIC_ATTEMPTS,
+      nextRetryAt: null,
+      lastError: null,
+      generation: 1,
+      createdAt: now,
+      updatedAt: now,
+      publishedAt: null
+    }));
+    transaction.create(corpusCollection("generationJobs").doc(jobId), corpusRecord({
+      jobId,
+      topicId: normalized.topicId,
+      generation: 1,
+      origin: "autonomous_pilot",
+      autonomousPilotId: input.pilotId,
+      pilotDossierId: input.dossierId,
+      priority: 100,
+      state: "QUEUED",
+      currentStage: "queued",
+      attemptCount: 0,
+      maximumAttempts: MAX_TOPIC_ATTEMPTS,
+      createdAt: now,
+      updatedAt: now
+    }));
+    return task;
+  });
+  if (!result) return null;
+  try {
+    await enqueueGenerationTask(result, false);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(ledgerRef);
+      if (current.data()?.activeJobId !== result.jobId) return;
+      const nextRetryAt = Timestamp.fromMillis(Date.now() + 60_000);
+      transaction.update(ledgerRef, { state: "RETRY_SCHEDULED", nextRetryAt, lastError: message.slice(0, 2000), updatedAt: Timestamp.now() });
+      transaction.update(corpusCollection("generationJobs").doc(result.jobId), { state: "RETRY_SCHEDULED", nextRetryAt, lastError: message.slice(0, 2000), updatedAt: Timestamp.now() });
+    });
+    throw error;
+  }
+  return result;
+}
+
 export async function retryDeferredEnqueues(limit = 50) {
   return retryDeferredEnqueuesWithDependencies(limit, { enqueueGenerationTask, log: console });
 }
@@ -341,11 +410,11 @@ export async function retryDeferredEnqueuesWithDependencies(
         topicId: document.id,
         jobId: data.activeJobId,
         generation: data.generation,
-        origin: "retry" as const,
+        origin: data.origin === "autonomous_pilot" ? "autonomous_pilot" as const : "retry" as const,
         ...(typeof data.generationReleaseId === "string" ? { generationReleaseId: data.generationReleaseId } : {})
       };
       const payload = "generationReleaseId" in rawPayload ? evidenceFirstTaskPayloadSchema.parse(rawPayload) : taskPayloadSchema.parse(rawPayload);
-      await dependencies.enqueueGenerationTask(payload, data.origin !== "autonomous");
+      await dependencies.enqueueGenerationTask(payload, data.origin !== "autonomous" && data.origin !== "autonomous_pilot");
       const queued = await db.runTransaction(async (transaction) => {
         const current = await transaction.get(document.ref);
         if (current.data()?.state !== "RETRY_SCHEDULED" || current.data()?.activeJobId !== data.activeJobId) return false;
@@ -433,7 +502,7 @@ export async function listGenerationRetryQueueSummaries(limit: number): Promise<
     if (
       typeof data.activeJobId !== "string" ||
       !Number.isInteger(data.generation) || data.generation < 1 ||
-      (data.origin !== "user" && data.origin !== "autonomous") ||
+      (data.origin !== "user" && data.origin !== "autonomous" && data.origin !== "autonomous_pilot") ||
       !(data.nextRetryAt instanceof Timestamp) ||
       !(data.updatedAt instanceof Timestamp)
     ) return [];
@@ -484,7 +553,7 @@ export async function listGenerationEnqueueFailureSummaries(limit: number): Prom
     if (
       typeof data.activeJobId !== "string" ||
       !Number.isInteger(data.generation) || data.generation < 1 ||
-      (data.origin !== "user" && data.origin !== "autonomous") ||
+      (data.origin !== "user" && data.origin !== "autonomous" && data.origin !== "autonomous_pilot") ||
       !(data.updatedAt instanceof Timestamp) ||
       data.enqueueRetryCount !== MAX_ENQUEUE_RETRIES
     ) return [];

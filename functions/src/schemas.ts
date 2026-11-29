@@ -44,7 +44,7 @@ export const taskPayloadSchema = z.object({
   topicId: z.string().regex(/^[a-f0-9]{40}$/),
   jobId: z.string().uuid(),
   generation: z.number().int().positive(),
-  origin: z.enum(["user", "founder", "autonomous", "migration", "retry"])
+  origin: z.enum(["user", "founder", "autonomous", "autonomous_pilot", "migration", "retry"])
 }).strict();
 
 export const evidenceFirstTaskPayloadSchema = taskPayloadSchema.extend({

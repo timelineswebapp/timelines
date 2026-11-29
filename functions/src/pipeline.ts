@@ -651,16 +651,17 @@ async function createGovernancePackage(
 }
 
 /**
- * Autonomous work may prepare a complete evidence package, but it must never
- * advance through the routine institutional transition without a Founder-led
- * Governance decision. This is server-owned and cannot be relaxed by a task
- * payload or client request.
+ * Legacy autonomous work always requires Founder review. The separately named
+ * pilot origin may advance only under an explicit server-owned deployment flag;
+ * task payloads cannot enable this route.
  */
 export function requiresHumanGovernanceReview(
   payload: Pick<TaskPayload, "origin">,
   policy: { outcome: "routine" | "exceptional" }
 ): boolean {
-  return payload.origin === "autonomous" || policy.outcome === "exceptional";
+  return payload.origin === "autonomous"
+    || (payload.origin === "autonomous_pilot" && process.env.AUTONOMOUS_PILOT_PUBLICATION_ENABLED !== "true")
+    || policy.outcome === "exceptional";
 }
 
 export async function executeGeneration(payload: TaskPayload, leaseOwner: string) {

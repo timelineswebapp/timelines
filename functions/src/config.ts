@@ -52,7 +52,8 @@ export const FUNCTION_NAMES = {
   priorityWorker: "priority-topic-generation",
   autonomousWorker: "autonomous-topic-generation",
   institutionalWorker: "institutional-transitions",
-  discovery: "topic-discovery"
+  discovery: "topic-discovery",
+  pilotPublisher: "autonomous-pilot-publication"
 } as const;
 
 export const TASK_INVOKER_EMAIL =
