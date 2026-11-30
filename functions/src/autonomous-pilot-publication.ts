@@ -8,6 +8,11 @@ import { researchTopic } from "./vertex";
 const PILOT_ID = process.env.AUTONOMOUS_PILOT_SOURCE_ID || "";
 const MAX_PROMOTIONS = 40;
 const MAX_PREFLIGHTS = 100;
+// Intake is deliberately bounded, but it must not turn a 30-minute scheduler
+// cadence into a one-topic-per-run bottleneck. Each candidate still goes
+// through the complete downstream evidence, editorial, quality, Governance,
+// duplicate, and publication controls.
+const MAX_PREFLIGHTS_PER_DISPATCH = 6;
 const TRUSTED_SEED_TOPICS = [
   "The Apollo 8 Mission",
   "The Hubble Space Telescope Servicing Missions",
@@ -95,23 +100,32 @@ export async function dispatchAutonomousPilotPublication(request: Request, respo
       await preflight.create({ cardId, title, origin, state: task ? "ENQUEUED" : "DUPLICATE_EXCLUDED", assessment, execution: research.execution, topicId: task?.topicId ?? null, jobId: task?.jobId ?? null, createdAt: now });
       return { status: task ? "ENQUEUED" as const : "DUPLICATE_EXCLUDED" as const, cardId, topicId: task?.topicId ?? null };
     };
+    const cards = await pilot.collection("discoveryCards").orderBy("createdAt", "asc").limit(MAX_PREFLIGHTS).get();
     // Prefer bounded subjects with known institutional record holders. This is
     // server-owned intake policy, not a publication bypass; every result still
     // crosses the same evidence, quality, source-authority, and Governance gates.
-    for (const [index, title] of TRUSTED_SEED_TOPICS.entries()) {
-      const result = await enqueueCandidate(`trusted-seed-v3-${index + 1}`, title, "trusted_seed");
-      if (result) {
-        response.status(200).json({ ok: true, data: result });
-        return;
-      }
+    const candidates = [
+      ...TRUSTED_SEED_TOPICS.map((title, index) => ({ cardId: `trusted-seed-v3-${index + 1}`, title, origin: "trusted_seed" as const })),
+      ...cards.docs.map((card) => ({ cardId: card.id, title: String(card.data().title || ""), origin: "pilot_discovery" as const }))
+    ];
+    const processed: Array<{ status: "EXCLUDED" | "DEFERRED" | "ENQUEUED" | "DUPLICATE_EXCLUDED"; cardId: string; topicId?: string | null }> = [];
+    for (let index = 0; index < candidates.length && processed.length < MAX_PREFLIGHTS_PER_DISPATCH; index += MAX_PREFLIGHTS_PER_DISPATCH) {
+      const chunk = candidates.slice(index, index + (MAX_PREFLIGHTS_PER_DISPATCH - processed.length));
+      const results = await Promise.all(chunk.map((candidate) => enqueueCandidate(candidate.cardId, candidate.title, candidate.origin)));
+      processed.push(...results.filter((result): result is NonNullable<typeof result> => result !== null));
     }
-    const cards = await pilot.collection("discoveryCards").orderBy("createdAt", "asc").limit(MAX_PREFLIGHTS).get();
-    for (const card of cards.docs) {
-      const result = await enqueueCandidate(card.id, String(card.data().title || ""), "pilot_discovery");
-      if (result) {
-        response.status(200).json({ ok: true, data: result });
-        return;
-      }
+    if (processed.length > 0) {
+      response.status(200).json({
+        ok: true,
+        data: {
+          status: "DISPATCHED",
+          processed: processed.length,
+          enqueued: processed.filter((item) => item.status === "ENQUEUED").length,
+          deferred: processed.filter((item) => item.status === "DEFERRED").length,
+          excluded: processed.filter((item) => item.status === "EXCLUDED" || item.status === "DUPLICATE_EXCLUDED").length
+        }
+      });
+      return;
     }
     response.status(200).json({ ok: true, data: { status: "COMPLETE", reason: "NO_REMAINING_SOURCE_PREFLIGHTS" } });
   } catch (error) {
